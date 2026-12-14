@@ -27,6 +27,7 @@ export default function ExerciseGenerator() {
 
     const parts = [];
     let lastIndex = 0;
+    // Properly escaped regex for math detection
     const mathRegex = /(\$\$)(.*?)\1|(\$)(.*?)\3/g;
     let match;
 
@@ -324,7 +325,7 @@ export default function ExerciseGenerator() {
             >
               {/* Exercise Header */}
               <div className="flex items-center justify-between mb-4">
-                <h4 className="text-lg font-bold text-weight">
+                <h4 className="text-lg font-bold text-white">
                   Exercício {index + 1}
                 </h4>
                 <Badge className="bg-blue-600">

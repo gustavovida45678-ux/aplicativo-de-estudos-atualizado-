@@ -7,7 +7,7 @@ services:
     buildCommand: npm install && npm run build
     startCommand: npx serve -s build -l $PORT
     envVars:
-      - key: REACT_APP_BACKEND_URL
+      - key: VITE_API_URL
         value: https://api-python-backend.onrender.com
       - key: NODE_ENV
         value: production

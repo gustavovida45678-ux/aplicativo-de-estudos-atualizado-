@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { MessageCircle, Phone, QrCode, RefreshCw, Send, X, Loader2, CheckCircle, AlertCircle, LogOut, Volume2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
-const API = `${import.meta.env.VITE_API_URL || "https://aplicativo-de-estudos-atualizado-s.onrender.com"}/api/whatsapp`;
+const API = `${import.meta.env.VITE_API_URL || "https://api-python-backend.onrender.com"}/api/whatsapp`;
 
 function formatTime(iso) {
   if (!iso) return "";

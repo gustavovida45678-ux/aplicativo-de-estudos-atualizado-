@@ -10,5 +10,5 @@ export const BACKEND_URL = (() => {
   if (envUrl && /^https?:\/\/.+/.test(envUrl)) {
     return envUrl.replace(/\/+$/, "");
   }
-  return "https://aplicativo-de-estudos-atualizado-s.onrender.com";
+  return "https://api-python-backend.onrender.com";
 })();

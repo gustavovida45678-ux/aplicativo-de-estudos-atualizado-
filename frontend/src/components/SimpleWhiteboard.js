@@ -671,7 +671,7 @@ function SimpleWhiteboard({ onExit, onMinimize, minimized }) {
     if (!aiPrompt || !aiImagePrompt.trim()) return;
     setAiBusy(true);
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || "https://aplicativo-de-estudos-atualizado-s.onrender.com";
+      const apiUrl = import.meta.env.VITE_API_URL || "https://api-python-backend.onrender.com";
       const response = await fetch(`${apiUrl}/api/chat/generate-image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -736,7 +736,7 @@ function SimpleWhiteboard({ onExit, onMinimize, minimized }) {
     if (!recognition?.text) return;
     setRecognition(r => ({ ...r, explaining: true, explanation: null, explainError: null }));
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL || "https://aplicativo-de-estudos-atualizado-s.onrender.com"}/api/chat`, {
+      const res = await fetch(`${import.meta.env.VITE_API_URL || "https://api-python-backend.onrender.com"}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

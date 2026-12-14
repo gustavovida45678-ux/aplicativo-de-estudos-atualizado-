@@ -2094,7 +2094,7 @@ function VirtualWhiteboard({ onExit }) {
     if (!aiPrompt || !aiImagePrompt.trim()) return;
     setAiBusy(true);
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || "https://aplicativo-de-estudos-atualizado-s.onrender.com";
+      const apiUrl = import.meta.env.VITE_API_URL || "https://api-python-backend.onrender.com";
       const response = await fetch(`${apiUrl}/api/chat/generate-image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

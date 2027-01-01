@@ -126,6 +126,12 @@ try:
 except ImportError:
     from backend.data.expression_dictionary import EXPRESSIONS, OBJECTIVES, PATTERNS
 
+try:
+    from services import judge_verdict as verdicts
+except ImportError:
+    from backend.services import judge_verdict as verdicts
+classify_run = verdicts.classify_run
+
 # Rotacao de chaves gratuitas (GROQ_API_KEY, GROQ_API_KEY_2, ...)
 try:
     from services.providers import get_env_key_list
@@ -212,6 +218,7 @@ class SubmitRequest(BaseModel):
     code: str
     test_cases: List[TestCase] = []
     problem_id: str = ""
+    statement: str = ""
 
 
 class ExerciseRequest(BaseModel):
@@ -245,11 +252,7 @@ def _is_template(code: str, language: str) -> bool:
     return False
 
 
-def _normalize(out: str) -> str:
-    lines = (out or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    while lines and lines[-1].strip() == "":
-        lines.pop()
-    return "\n".join(l.rstrip() for l in lines)
+_normalize = verdicts.normalize
 
 
 def _safe_eval(expr: str, variables: dict):
@@ -850,30 +853,20 @@ def _run_wandbox(conf: dict, code: str, stdin: str):
             logger.warning(f"Wandbox HTTP {r.status_code}: {r.text[:200]}")
             return None
         data = r.json()
-        status = str(data.get("status", "0"))
-        if status == "0":
-            return {
-                "compile": {"code": 0, "stderr": ""},
-                "run": {
-                    "stdout": data.get("program_output", "") or "",
-                    "stderr": data.get("program_error", "") or "",
-                    "code": 0,
-                },
-            }
-        if status == "1":
-            compile_stderr = (data.get("compiler_error", "") or "") or (data.get("program_error", "") or "")
-            return {
-                "compile": {"code": 1, "stderr": compile_stderr},
-                "run": {"stdout": data.get("program_output", "") or "", "stderr": "", "code": 1},
-            }
+        status = str(data.get("status", "0") or "0")
+        signal = str(data.get("signal", "") or "")
+        stdout = data.get("program_output", "") or ""
+        stderr = data.get("program_error", "") or ""
+        compiler = data.get("compiler_error", "") or ""
+        is_compiled = conf["sandbox"] in ("c", "cpp")
+        if is_compiled and status != "0" and not signal and not stdout and not stderr and "error" in compiler:
+            return {"compile": {"code": 1, "stderr": compiler}, "run": {"stdout": "", "stderr": "", "code": 1}}
         exit_code = int(status) if status.isdigit() else 1
+        if signal:
+            exit_code = 124 if "kill" in signal.lower() else 139
         return {
             "compile": {"code": 0, "stderr": ""},
-            "run": {
-                "stdout": data.get("program_output", "") or "",
-                "stderr": (data.get("program_error", "") or "") or (data.get("program_message", "") or ""),
-                "code": exit_code,
-            },
+            "run": {"stdout": stdout, "stderr": stderr or signal, "code": exit_code},
         }
     except Exception as e:
         logger.warning(f"Wandbox failed: {e}, trying next execution service...")
@@ -1956,122 +1949,139 @@ def _fallback_explanation(code: str, language: str, stderr: str, stdout: str, ex
         }
 
 
+FEEDBACK_PROMPT = """Voce e o Juiz Virtual de um curso de programacao para iniciantes.
+O codigo foi EXECUTADO de verdade: o resultado informado e um fato, nao o conteste.
+Compare o que o enunciado pede com o que o codigo faz e aponte a causa exata da falha.
+
+Regras:
+- Portugues simples e direto, sem jargao e sem teoria alem do necessario.
+- Nao confunda mostrar valores com contar valores, nem calcular media com contar acima da media.
+- Nao invente requisitos que o enunciado nao pede.
+
+Responda APENAS com JSON valido (sem markdown):
+{"o_que_aconteceu": "no maximo 2 frases, citando a variavel ou a operacao errada",
+ "como_corrigir": ["no maximo 3 passos curtos, cada um com o trecho a mudar"],
+ "linha": numero da linha com o problema ou null,
+ "codigo_corrigido": "codigo completo, mudando o minimo possivel do codigo do aluno"}"""
+
+
+def _run_tests(language: str, code: str, test_cases: list) -> list:
+    """Executa todos os casos (em paralelo) e classifica cada um."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda tc: _run(language, code, tc.input), test_cases))
+
+    tests = []
+    for i, (tc, res) in enumerate(zip(test_cases, results), 1):
+        compile_res = res.get("compile") or {}
+        if res.get("run") is None:
+            raise HTTPException(status_code=502, detail="Servico de execucao indisponivel. Tente novamente.")
+        compiled = compile_res.get("code") in (0, None)
+        run = res.get("run") or {}
+        kind = classify_run(language, res, tc.expected) if compiled else verdicts.COMPILE
+        tests.append({
+            "index": i,
+            "kind": kind,
+            "passed": kind == verdicts.ACCEPTED,
+            "input": tc.input,
+            "expected": tc.expected,
+            "actual": run.get("stdout", "") or "",
+            "stderr": ((run.get("stderr") if compiled else compile_res.get("stderr")) or "")[:2000],
+            "exit_code": run.get("code"),
+            "wall_time_ms": run.get("wall_time"),
+        })
+    return tests
+
+
+def _ai_feedback(req: "SubmitRequest", feedback: dict, stderr: str, custom_key: Optional[str]) -> dict:
+    """Complementa o diagnostico com a IA. A correcao so e mostrada se passar nos testes."""
+    parts = (req.language, req.code, req.statement, json.dumps([[t.input, t.expected] for t in req.test_cases]))
+    mem_key, db_key = ("feedback",) + parts, _db_cache_key("feedback", parts)
+    cached = _cache_lookup(_ai_explain_cache, mem_key, db_key)
+    if cached:
+        return {**feedback, **cached}
+
+    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(req.code.split("\n"), 1))
+    context = [
+        f"LINGUAGEM: {req.language}",
+        f"ENUNCIADO:\n{req.statement or '(nao informado; baseie-se nos testes)'}",
+        f"CODIGO (com numero das linhas):\n{numbered}",
+        f"RESULTADO REAL: {feedback['title']} ({feedback['passed']}/{feedback['total']} testes)",
+        "TESTES:\n" + json.dumps([{"entrada": t.input, "saida_esperada": t.expected} for t in req.test_cases[:6]], ensure_ascii=False),
+    ]
+    if feedback["failed_test"]:
+        context.append("PRIMEIRO TESTE QUE FALHOU:\n" + json.dumps(feedback["failed_test"], ensure_ascii=False))
+    if stderr:
+        context.append(f"MENSAGEM DE ERRO:\n{stderr[:1500]}")
+
+    data = _educ_json(_call_ai(FEEDBACK_PROMPT, "\n\n".join(context), custom_key, max_tokens=1500), None)
+    if not data or not str(data.get("o_que_aconteceu") or "").strip():
+        return feedback
+
+    extra = {"what_happened": str(data["o_que_aconteceu"]).strip(), "source": "ia"}
+    steps = data.get("como_corrigir")
+    if isinstance(steps, str):
+        steps = [steps]
+    if isinstance(steps, list) and steps:
+        extra["how_to_fix"] = [str(x) for x in steps[:3]]
+    line = data.get("linha")
+    if isinstance(line, int) and 1 <= line <= len(req.code.split("\n")):
+        extra["line"] = line
+
+    fixed = str(data.get("codigo_corrigido") or "").strip()
+    fixed = re.sub(r"\n?```$", "", re.sub(r"^```[\w+]*\n?", "", fixed))
+    if fixed:
+        try:
+            if all(t["passed"] for t in _run_tests(req.language, fixed, req.test_cases)):
+                extra["fixed_code"] = fixed
+        except HTTPException:
+            pass
+    _cache_store(_ai_explain_cache, mem_key, db_key, extra)
+    return {**feedback, **extra}
+
+
 @router.post("/submit")
-async def judge_submit(req: SubmitRequest, x_custom_api_key: Optional[str] = Header(None, alias="X-Custom-API-Key"), authorization: Optional[str] = Header(None)):
+def judge_submit(req: SubmitRequest, x_custom_api_key: Optional[str] = Header(None, alias="X-Custom-API-Key"), authorization: Optional[str] = Header(None)):
     if not req.code.strip():
         raise HTTPException(status_code=400, detail="Codigo vazio.")
     if not req.test_cases:
         raise HTTPException(status_code=400, detail="Nenhum caso de teste enviado.")
-    user_id = _user_id_from_auth(authorization)
+    if req.language not in LANG_NAMES:
+        raise HTTPException(status_code=400, detail="Linguagem nao suportada.")
 
-    first_result = _run(req.language, req.code, req.test_cases[0].input)
+    total = len(req.test_cases)
+    syntax_error = verdicts.python_syntax_error(req.code) if req.language == "python" else None
+    tests = [] if syntax_error else _run_tests(req.language, req.code, req.test_cases)
+    compile_failed = bool(syntax_error) or any(t["kind"] == verdicts.COMPILE for t in tests)
+    passed = 0 if compile_failed else sum(t["passed"] for t in tests)
+    first_fail = None if compile_failed else next((t for t in tests if not t["passed"]), None)
 
-    if first_result.get("compile") and first_result["compile"].get("code") is not None and first_result["compile"].get("code") != 0:
-        compile_stderr = first_result["compile"].get("stderr", "")
-        corrected_code = _fix_code_ai(req.code, req.language, compile_stderr, x_custom_api_key) if compile_stderr else None
-        ai_explanation = _ai_explain(req.code, req.language, compile_stderr, "", "", True, x_custom_api_key)
-        if not ai_explanation:
-            ai_explanation = _fallback_explanation(req.code, req.language, compile_stderr, "", "", True)
-        _enrich_explanation(ai_explanation, req.language)
-        ai_explanation["youtube_videos"] = _get_youtube_videos("compilacao", req.language, req.code)
-        _save_submission(user_id, req.problem_id, req.language, req.code, "compile_error", {
-            "compile": {"ok": False, "stderr": compile_stderr},
-            "summary": {"passed": 0, "total": len(req.test_cases), "accepted": False},
-            "corrected_code": corrected_code,
-            "explanation": ai_explanation,
-        })
-        return {
-            "compile": {"ok": False, "stderr": compile_stderr},
-            "tests": [],
-            "summary": {"passed": 0, "total": len(req.test_cases), "accepted": False},
-            "corrected_code": corrected_code,
-            "explanation": ai_explanation,
-        }
+    if compile_failed:
+        kind, stderr = verdicts.COMPILE, syntax_error or tests[0]["stderr"]
+        tests = []
+    else:
+        kind = first_fail["kind"] if first_fail else verdicts.ACCEPTED
+        stderr = first_fail["stderr"] if first_fail else ""
 
-    if not first_result.get("run") or (first_result.get("run") and first_result["run"].get("stdout") is None and first_result["run"].get("code") != 0):
-        stderr_val = (first_result.get("compile") or {}).get("stderr", "") or ((first_result.get("run") or {}).get("stderr", ""))
-        corrected_code = _fix_code_ai(req.code, req.language, stderr_val, x_custom_api_key) if stderr_val else None
-        ai_explanation = _ai_explain(req.code, req.language, stderr_val, "", "", True, x_custom_api_key)
-        if not ai_explanation:
-            ai_explanation = _fallback_explanation(req.code, req.language, stderr_val, "", "", True)
-        _enrich_explanation(ai_explanation, req.language)
-        ai_explanation["youtube_videos"] = _get_youtube_videos("execucao", req.language, req.code)
-        _save_submission(user_id, req.problem_id, req.language, req.code, "runtime_error", {
-            "compile": {"ok": True, "stderr": ""},
-            "summary": {"passed": 0, "total": len(req.test_cases), "accepted": False},
-            "error": "Falha ao executar o codigo.",
-            "corrected_code": corrected_code,
-            "explanation": ai_explanation,
-        })
-        return {
-            "compile": {"ok": True, "stderr": ""},
-            "tests": [],
-            "summary": {"passed": 0, "total": len(req.test_cases), "accepted": False},
-            "error": "Falha ao executar o codigo.",
-            "corrected_code": corrected_code,
-            "explanation": ai_explanation,
-        }
+    failed = {k: first_fail[k] for k in ("index", "input", "expected", "actual")} if first_fail else None
+    feedback = verdicts.build_feedback(kind, total, passed, failed, stderr)
+    if kind != verdicts.ACCEPTED:
+        feedback = _ai_feedback(req, feedback, stderr, x_custom_api_key)
+        feedback["videos"] = _get_youtube_videos(
+            "compilacao" if compile_failed else "saida incorreta", req.language, req.code)
 
-    results = [first_result]
-    for tc in req.test_cases[1:]:
-        results.append(_run(req.language, req.code, tc.input))
-
-    tests = []
-    passed = 0
-    first_fail = None
-    for i, (tc, res) in enumerate(zip(req.test_cases, results)):
-        run = res.get("run") or {}
-        stderr = run.get("stderr", "") or ""
-        output = _normalize(run.get("stdout", ""))
-        expected_norm = _normalize(tc.expected)
-        ok = output == expected_norm
-        if ok:
-            passed += 1
-        elif first_fail is None:
-            first_fail = {"stderr": stderr, "output": output, "expected": expected_norm, "input": tc.input}
-        tests.append({
-            "index": i + 1,
-            "passed": ok,
-            "expected": tc.expected,
-            "actual": run.get("stdout", ""),
-            "stderr": stderr[:500],
-            "exit_code": run.get("code"),
-            "wall_time_ms": run.get("wall_time"),
-        })
-
-    explanation = None
-    if first_fail and passed < len(req.test_cases):
-        ai_explanation = _ai_explain(
-            req.code, req.language,
-            first_fail["stderr"], first_fail["output"],
-            first_fail["expected"], False, x_custom_api_key
-        )
-        if not ai_explanation:
-            ai_explanation = _fallback_explanation(
-                req.code, req.language,
-                first_fail["stderr"], first_fail["output"],
-                first_fail["expected"], False
-            )
-        _enrich_explanation(ai_explanation, req.language)
-        ai_explanation["youtube_videos"] = _get_youtube_videos("saida incorreta", req.language, req.code)
-        explanation = ai_explanation
-        corrected_code = _fix_wrong_answer(
-            req.code, req.language,
-            first_fail.get("input", ""), first_fail["output"], first_fail["expected"],
-            x_custom_api_key,
-        )
-
-    return {
-        "compile": {"ok": True, "stderr": (results[0].get("compile") or {}).get("stderr", "")},
+    response = {
+        "compile": {"ok": not compile_failed, "stderr": stderr if compile_failed else ""},
         "tests": tests,
-        "summary": {
-            "passed": passed,
-            "total": len(req.test_cases),
-            "accepted": passed == len(req.test_cases),
-        },
-        "corrected_code": corrected_code if first_fail else None,
-        "explanation": explanation,
+        "summary": {"passed": passed, "total": total, "accepted": passed == total},
+        "feedback": feedback,
+        "corrected_code": feedback["fixed_code"],
     }
+    if kind in (verdicts.COMPILE, verdicts.RUNTIME):
+        _save_submission(_user_id_from_auth(authorization), req.problem_id, req.language, req.code,
+                         "compile_error" if compile_failed else "runtime_error", response)
+    return response
 
 
 @router.post("/explain")

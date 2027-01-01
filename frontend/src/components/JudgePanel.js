@@ -6,21 +6,16 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import {
-  Code2, Star, CheckCircle2, XCircle, Loader2, ArrowLeft,
-  FileCode2, Play, Send, Trophy, ListOrdered, Sparkles, Youtube,
-  Lightbulb, ChevronDown, ChevronUp, Wand2, BookOpen, AlertTriangle,
-  Brain, ExternalLink, RefreshCw, StepBack, StepForward, Pause, X, ListChecks,
-  HelpCircle, MessageSquare, Calendar as CalendarIcon, TrendingUp,
-  NotebookPen, Trash2, FilePlus2, Copy,
+  Code2, Star, CheckCircle2, Loader2, ArrowLeft, FileCode2, Play, Send, Trophy, ListOrdered, Sparkles, Youtube, Lightbulb, ChevronDown, ChevronUp, Wand2, BookOpen, AlertTriangle, Brain, ExternalLink, RefreshCw, StepBack, StepForward, Pause, X, ListChecks, HelpCircle, MessageSquare, Calendar as CalendarIcon, NotebookPen, Trash2, FilePlus2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { JUDGE_PROBLEMS } from '../data/judgeProblems';
 import '../styles/studyMaterials.css';
 import { BACKEND_URL } from '../lib/backendUrl';
 import LearningMode from './juiz/LearningMode';
-import ErrorExplanation from './juiz/ErrorExplanation';
 import CodeExplanation from './juiz/CodeExplanation';
 import LineByLineExplanation from './juiz/LineByLineExplanation';
+import JudgeVerdict from './juiz/JudgeVerdict';
 
 const API = `${BACKEND_URL}/api/judge`;
 
@@ -59,8 +54,6 @@ const JudgePanel = () => {
   const [createDescription, setCreateDescription] = useState('');
   const [creatingFromText, setCreatingFromText] = useState(false);
 
-  const [showExplanation, setShowExplanation] = useState(false);
-  const [expandedStep, setExpandedStep] = useState(0);
   const [generatingSimilar, setGeneratingSimilar] = useState(false);
 
   const [walk, setWalk] = useState(null);
@@ -78,16 +71,15 @@ const JudgePanel = () => {
   const [showAnswer, setShowAnswer] = useState(false);
   const [showReviewCalendar, setShowReviewCalendar] = useState(false);
   const [reviewSessions, setReviewSessions] = useState([]);
-  const [generatedReport, setGeneratedReport] = useState(null);
 
   const [vismoPrompt, setVismoPrompt] = useState('');
   const [vismoLoading, setVismoLoading] = useState(false);
   const [showVismo, setShowVismo] = useState(false);
 
   const [showLearningMode, setShowLearningMode] = useState(false);
-  const [showErrorExplanation, setShowErrorExplanation] = useState(false);
   const [showCodeExplanation, setShowCodeExplanation] = useState(false);
   const [showLineByLine, setShowLineByLine] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [codeSelection, setCodeSelection] = useState('');
 
   const activeExercise = selected || newExercise;
@@ -113,7 +105,7 @@ const JudgePanel = () => {
     const onKeyDown = (e) => {
       const target = e.target;
       const inInput = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable;
-      if (showLearningMode || showErrorExplanation || showCodeExplanation || showLineByLine) return;
+      if (showLearningMode || showCodeExplanation || showLineByLine) return;
       if (inInput && !activeExercise) return;
       if (!inInput && activeExercise && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
@@ -121,14 +113,13 @@ const JudgePanel = () => {
       }
       if (e.key === 'Escape') {
         setShowLearningMode(false);
-        setShowErrorExplanation(false);
         setShowCodeExplanation(false);
         setShowLineByLine(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeExercise, showLearningMode, showErrorExplanation, showCodeExplanation, showLineByLine]);
+  }, [activeExercise, showLearningMode, showCodeExplanation, showLineByLine]);
 
   const saveCode = (id, lang, c) => { localStorage.setItem(`judge_code_${id}_${lang}`, c); };
 
@@ -151,7 +142,7 @@ const JudgePanel = () => {
   };
 
   const recordAttempt = (exercise, accepted) => {
-    const topicKey = exercise?.topic || 'default';
+    const topicKey = exerciseTopic(exercise) || 'default';
     const attemptsStr = localStorage.getItem('judgeAttempts') || '{}';
     let attempts;
     try { attempts = JSON.parse(attemptsStr); } catch { attempts = {}; }
@@ -161,29 +152,16 @@ const JudgePanel = () => {
     localStorage.setItem('judgeAttempts', JSON.stringify(attempts));
   };
 
-  const getTopicProgress = (topic) => {
-    try {
-      const attemptsStr = localStorage.getItem('judgeAttempts') || '{}';
-      const attempts = JSON.parse(attemptsStr);
-      const t = attempts[topic];
-      if (!t || !t.total) return { successRate: 0, total: 0, successes: 0 };
-      return { successRate: Math.round((t.successes / t.total) * 100), total: t.total, successes: t.successes };
-    } catch { return { successRate: 0, total: 0, successes: 0 }; }
-  };
-
   const openProblem = (p) => {
     const saved = localStorage.getItem(`judge_code_${p.id}_${language}`);
     setSelected(p);
     setCode(saved || STARTERS[language]);
     setResult(null);
-    setShowExplanation(false);
     setShowAnswer(false);
-    setExpandedStep(0);
     setShowQuestionTab(false);
     setQuestionHistory([]);
     setNotes(localStorage.getItem(notesKey(p.id)) || '');
     setNotesSavedAt(null);
-    setGeneratedReport(null);
     setShowReviewCalendar(false);
   };
 
@@ -201,17 +179,19 @@ const JudgePanel = () => {
     if (!code.trim()) { toast.warning('Escreva seu codigo antes de enviar.'); return; }
     setRunning(true);
     setResult(null);
-    setShowExplanation(false);
-    setExpandedStep(0);
     try {
       const testCases = runOnly
         ? (selected || newExercise).test_cases.slice(0, 1)
         : (selected || newExercise).test_cases;
-      const res = await axios.post(`${API}/submit`, { language, code, test_cases: testCases });
+      const res = await axios.post(`${API}/submit`, {
+        language, code, test_cases: testCases,
+        statement: (selected || newExercise).statement || '',
+      });
       saveCode((selected || newExercise).id || 'custom', language, code);
-      setResult(res.data);
+      setResult({ ...res.data, runOnly });
       const s = res.data.summary;
-      if (s?.accepted) {
+      if (!runOnly) recordAttempt(selected || newExercise, s?.accepted);
+      if (s?.accepted && !runOnly) {
         const next = { ...progress, [(selected || newExercise).id || 'custom']: { solved: true, attempts: (progress[(selected || newExercise).id || 'custom']?.attempts || 0) + 1 } };
         setProgress(next);
         localStorage.setItem('judgeProgress', JSON.stringify(next));
@@ -226,9 +206,6 @@ const JudgePanel = () => {
           if (Date.now() < end) requestAnimationFrame(frame);
         };
         frame();
-      } else if (!runOnly && s) {
-        toast.info(`${s.passed}/${s.total} casos passaram.`);
-        if (res.data.explanation) { setShowExplanation(true); }
       }
     } catch (e) {
       console.error('Judge error:', e);
@@ -294,7 +271,6 @@ const JudgePanel = () => {
       setNotesSavedAt(null);
       setShowNotesTab(false);
       setResult(null);
-      setShowExplanation(false);
       setShowAnswer(true);
       toast.success(`Nova questao criada a partir do enunciado! (${res.data.title})`);
     } catch (e) {
@@ -344,8 +320,6 @@ const JudgePanel = () => {
       setNotesSavedAt(null);
       setShowNotesTab(false);
       setResult(null);
-      setShowExplanation(false);
-      setExpandedStep(0);
       toast.success(`Exercicio parecido gerado! (Dificuldade: ${diff})`);
     } catch (e) {
       console.error(e);
@@ -442,78 +416,13 @@ const JudgePanel = () => {
     }
   };
 
-  const detectWrongTopics = (exercise, result) => {
-    const topic = exerciseTopic(exercise) || '';
-    const errorType = result?.explanation?.error_type || '';
-    const stderr = result?.compile?.stderr || '';
-    const testInfo = result?.tests?.filter(t => !t.passed) || [];
-
-    const wrongTopics = [];
-    const allTopics = {
-      'variaveis': ['Variaveis', 'Tipos de dados', 'Entrada e saida', 'Operadores aritmeticos'],
-      'condicionais': ['Condicionais (if/else)', 'Operadores logicos', 'Comparacao de valores'],
-      'loops': ['Loops (for/while)', 'Contagem', 'Acumulacao'],
-      'strings': ['Manipulacao de strings', 'Funcoes de string'],
-      'arrays': ['Arrays/Listas', 'Iteracao em arrays', 'Indexacao'],
-      'estruturas_dados': ['Pilhas', 'Filas', 'Listas encadeadas'],
-      'recursao': ['Recursao', 'Casos base', 'Chamadas recursivas'],
-    };
-
-    const topicLower = topic?.toLowerCase() || '';
-    let topicKey = Object.keys(allTopics).find(k => topicLower.includes(k));
-    if (!topicKey && testInfo.some(t => t.stderr?.toLowerCase().includes('segmentation') || t.stderr?.toLowerCase().includes('pointer'))) {
-      topicKey = 'ponteiros';
-    }
-    if (!topicKey) topicKey = 'variaveis';
-
-    const candidates = allTopics[topicKey] || allTopics['variaveis'];
-
-    if (stderr.toLowerCase().includes('undeclared') || stderr.toLowerCase().includes('nao declarada')) {
-      wrongTopics.push('Declaracao e inicializacao de variaveis');
-    }
-    if (stderr.toLowerCase().includes('syntax') || stderr.toLowerCase().includes('syntaxe')) {
-      wrongTopics.push('Sintaxe da linguagem');
-    }
-    if (testInfo.length > 0) {
-      wrongTopics.push('Logica do problema (saida incorreta)');
-      if (result.explanation?.analysis) {
-        wrongTopics.push(...candidates);
-      }
-    }
-    if (stderr.toLowerCase().includes('segmentation fault') || stderr.toLowerCase().includes('segmentation')) {
-      wrongTopics.push('Acesso invalido a memoria (ponteiros)');
-    }
-
-    return [...new Set(wrongTopics)];
-  };
-
-  const buildErrorReport = (exercise, result) => {
-    const wrongTopics = detectWrongTopics(exercise, result);
-    const studySummary = result?.explanation?.analysis || result?.explanation?.suggestion || 'Revise o conceito e tente novamente.';
-    const errorType = result?.explanation?.error_type || (result?.summary?.accepted ? '' : 'Erro de logica');
-
-    const report = {
-      exerciseTitle: exercise?.title || 'Exercicio',
-      topic: exerciseTopic(exercise) || '',
-      difficulty: exercise?.difficulty || 1,
-      errorType,
-      wrongTopics,
-      studySummary,
-      testCasesPassed: result?.summary?.passed || 0,
-      testCasesTotal: result?.summary?.total || 0,
-      successRate: result ? Math.round((result.summary?.passed / result.summary?.total) * 100) : 0,
-    };
-    return report;
-  };
-
   const solvedCount = Object.values(progress).filter((p) => p?.solved).length;
 
   if (activeExercise) {
-    const explanation = result?.explanation;
     const problem = { id: activeExercise.id, title: activeExercise.title, topic: exerciseTopic(activeExercise), statement: activeExercise.statement };
     return (
       <div className="materials-judge">
-        <button className="materials-judge-back" onClick={() => { setSelected(null); setNewExercise(null); setResult(null); setShowExplanation(false); setShowAnswer(false); }}>
+        <button className="materials-judge-back" onClick={() => { setSelected(null); setNewExercise(null); setResult(null); setShowAnswer(false); }}>
           <ArrowLeft size={16} /> Voltar
         </button>
 
@@ -563,12 +472,38 @@ const JudgePanel = () => {
           />
            <div className="materials-judge-actions">
              <button className="materials-judge-run" onClick={() => submit(true)} disabled={running}>
-               {running ? <Loader2 size={15} className="materials-spin" /> : <Play size={15} />} Executar (1o caso)
+               {running ? <Loader2 size={15} className="materials-spin" /> : <Play size={15} />} Testar (1º caso)
              </button>
              <button className="materials-judge-steps" onClick={runWalkthrough} disabled={running || walkLoading}>
                {walkLoading ? <Loader2 size={15} className="materials-spin" /> : <ListChecks size={15} />}
                Passo a Passo
              </button>
+             <button
+               onClick={() => setShowQuestionTab(!showQuestionTab)}
+               className="materials-judge-question"
+               title="Tire duvidas sobre este exercicio"
+             >
+               <HelpCircle size={14} />
+               Duvidas
+             </button>
+              {activeExercise.solution && (
+                <button
+                  onClick={() => setShowAnswer(!showAnswer)}
+                  className={`materials-judge-answer-toggle ${showAnswer ? 'active' : ''}`}
+                  title="Ver a solucao de referencia e a explicacao"
+                >
+                  <Lightbulb size={14} />
+                  Gabarito
+                </button>
+              )}
+              <button className="materials-judge-submit" onClick={() => submit(false)} disabled={running}>
+                {running ? <Loader2 size={15} className="materials-spin" /> : <Send size={15} />}
+                {running ? 'Executando...' : 'Enviar para o juiz'}
+              </button>
+              <button className="materials-judge-more" onClick={() => setShowMore(!showMore)} aria-expanded={showMore}>
+                {showMore ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Mais opções
+              </button>
+              {showMore && (<>
              <button
                onClick={generateVismoPrompt}
                disabled={vismoLoading}
@@ -596,14 +531,6 @@ const JudgePanel = () => {
                 {creatingFromText ? <Loader2 size={14} className="materials-spin" /> : <FilePlus2 size={14} />}
                 Nova Questao
               </button>
-             <button
-               onClick={() => setShowQuestionTab(!showQuestionTab)}
-               className="materials-judge-question"
-               title="Tire duvidas sobre este exercicio"
-             >
-               <HelpCircle size={14} />
-               Duvidas
-             </button>
               <button
                 onClick={() => setShowNotesTab(!showNotesTab)}
                 className={`materials-judge-notes-toggle ${showNotesTab ? 'active' : ''}`}
@@ -612,16 +539,6 @@ const JudgePanel = () => {
                 <NotebookPen size={14} />
                 Anotacoes
               </button>
-              {activeExercise.solution && (
-                <button
-                  onClick={() => setShowAnswer(!showAnswer)}
-                  className={`materials-judge-answer-toggle ${showAnswer ? 'active' : ''}`}
-                  title="Ver a solucao de referencia e a explicacao"
-                >
-                  <Lightbulb size={14} />
-                  Gabarito
-                </button>
-              )}
               <button
                 onClick={() => setShowLearningMode(true)}
                 className="materials-judge-learn"
@@ -638,19 +555,7 @@ const JudgePanel = () => {
                 <BookOpen size={14} />
                 Linha a Linha
               </button>
-              <button
-                onClick={() => setShowErrorExplanation(true)}
-                className="materials-judge-error"
-                title="Explicacao educacional do erro"
-                disabled={!result || result.summary?.accepted}
-              >
-                <AlertTriangle size={14} />
-                Explicar Erro
-              </button>
-              <button className="materials-judge-submit" onClick={() => submit(false)} disabled={running}>
-                {running ? <Loader2 size={15} className="materials-spin" /> : <Send size={15} />}
-                {running ? 'Executando...' : 'Enviar para o juiz'}
-              </button>
+              </>)}
             </div>
           </div>
 
@@ -1045,486 +950,16 @@ const JudgePanel = () => {
         )}
 
         {result && (
-          <div className={`materials-judge-result ${result.summary?.accepted ? 'accepted' : ''}`}>
-            <div className="materials-judge-result-head">
-              <Trophy size={17} />
-              <b>{result.summary?.accepted ? 'Accepted! Todos os casos passaram.' : `Veredito: ${result.summary?.passed}/${result.summary?.total} casos passaram`}</b>
-            </div>
-
-            {result.compile?.stderr && !result.compile?.ok && (
-              <div className="materials-judge-compile-error">
-                <b>Erro de compilacao:</b><pre>{result.compile.stderr}</pre>
-              </div>
-            )}
-
-            {result.corrected_code && (
-              <div style={{
-                marginTop: 10, borderRadius: 8, padding: '10px 14px',
-                background: 'rgba(124, 58, 237, 0.12)', border: '1px solid #7c3aed',
-                display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-              }}>
-                <Sparkles size={15} color="#a78bfa" />
-                <span style={{ fontSize: 12.5, color: '#c4b5fd', flex: 1, minWidth: 200 }}>
-                  <b>Codigo corrigido gerado pela IA:</b> aplique no editor e envie novamente.
-                </span>
-                <button
-                  onClick={() => {
-                    setCode(result.corrected_code);
-                    saveCode((selected || newExercise).id || 'custom', language, result.corrected_code);
-                    toast.success('Codigo corrigido aplicado no editor!');
-                  }}
-                  style={{
-                    padding: '6px 12px', borderRadius: 8, border: 'none', background: '#7c3aed',
-                    color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: 12,
-                    display: 'flex', alignItems: 'center', gap: 6,
-                  }}
-                >
-                  <Wand2 size={13} /> Aplicar no editor
-                </button>
-              </div>
-            )}
-
-            {result.tests.length > 0 && (
-              <div className="materials-judge-tests">
-                {result.tests.map((t) => (
-                  <div className={`materials-judge-test ${t.passed ? 'pass' : 'fail'}`} key={t.index}>
-                    <span className="materials-judge-test-icon">{t.passed ? <CheckCircle2 size={15} /> : <XCircle size={15} />}</span>
-                    <div className="materials-judge-test-info">
-                      <b>Caso {t.index}</b>
-                      {!t.passed && (<>
-                        <small>Esperado: <pre>{t.expected}</pre></small>
-                        <small>Recebido: <pre>{t.actual || '(sem saida)'}</pre></small>
-                      </>)}
-                      {t.stderr && <small className="err">stderr: {t.stderr}</small>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-{explanation && showExplanation && (
-              <div style={{
-                marginTop: 16, borderRadius: 12, overflow: 'hidden',
-                border: '2px solid #333',
-              }}>
-                {/* Header */}
-                <div style={{
-                  background: '#111',
-                  padding: '14px 16px', display: 'flex', alignItems: 'center', gap: 10,
-                  borderBottom: '1px solid #333',
-                }}>
-                  <Brain size={20} color="#f59e0b" />
-                  <b style={{ fontSize: 16, color: '#f59e0b' }}>📚 Explicação Detalhada para Iniciantes</b>
-                </div>
-
-                {/* Content */}
-                <div style={{ background: '#111', padding: 16 }}>
-
-                  {/* O que aconteceu - linguagem simples */}
-                  <div style={{
-                    background: '#0f172a', borderRadius: 8, padding: 16, marginBottom: 16,
-                    borderLeft: '4px solid #3b82f6', border: '1px solid #1e40af',
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                      <HelpCircle size={18} color="#60a5fa" />
-                      <b style={{ color: '#93c5fd', fontSize: 15 }}>O que aconteceu?</b>
-                    </div>
-                    <p style={{ margin: 0, fontSize: 14, color: '#e2e8f0', lineHeight: 1.7 }}>
-                      {explanation.simple_explanation || explanation.analysis || 'O código não funcionou como esperado.'}
-                    </p>
-                  </div>
-
-                  {/* Tipo do erro com explicação */}
-                  <div style={{
-                    background: '#1a1a2e', borderRadius: 8, padding: 12, marginBottom: 16,
-                    borderLeft: '4px solid #f59e0b', border: '1px solid #333',
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-                      <AlertTriangle size={14} color="#f59e0b" />
-                      <b style={{ color: '#fbbf24', fontSize: 14 }}>Tipo do erro:</b>
-                      <span style={{ color: '#ef4444', fontWeight: 700, marginLeft: 8 }}>{explanation.error_type}</span>
-                    </div>
-                    <div style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.6 }}>
-                      <b>O que significa:</b> {explanation.error_meaning || 'Este erro indica que algo no código não está correto.'}
-                    </div>
-                    <div style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.6, marginTop: 8 }}>
-                      <b>Por que acontece:</b> {explanation.why_it_happens || 'Geralmente ocorre por um pequeno descuido na sintaxe ou lógica.'}
-                    </div>
-                    <div style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.6, marginTop: 8 }}>
-                      <b>Análise técnica:</b> {explanation.analysis}
-                    </div>
-                  </div>
-
-                  {/* Passos para corrigir */}
-                  {explanation.step_by_step?.map((step, i) => (
-                    <div key={i} style={{
-                      background: expandedStep === i ? '#1a1a2e' : '#1a1a1a',
-                      borderRadius: 8, marginBottom: 12,
-                      border: `1px solid ${expandedStep === i ? '#3b82f6' : '#333'}`,
-                      overflow: 'hidden', transition: 'all 0.2s',
-                    }}>
-                      <button
-                        onClick={() => setExpandedStep(expandedStep === i ? null : i)}
-                        style={{
-                          width: '100%', display: 'flex', alignItems: 'center', gap: 12,
-                          padding: '14px 16px', background: 'transparent', border: 'none',
-                          cursor: 'pointer', textAlign: 'left', color: '#fff',
-                        }}
-                      >
-                        <span style={{
-                          width: 32, height: 32, borderRadius: '50%',
-                          background: expandedStep === i ? '#3b82f6' : '#333',
-                          color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: 14, fontWeight: 'bold', flexShrink: 0,
-                          transition: 'background 0.2s',
-                        }}>{step.step}</span>
-                        <div style={{ flex: 1 }}>
-                          <b style={{ fontSize: 15, color: '#fff' }}>{step.title}</b>
-                          {step.concept && (
-                            <div style={{ fontSize: 12, color: '#60a5fa', marginTop: 4 }}>
-                              <BookOpen size={12} style={{ display: 'inline', marginRight: 4 }} /> 
-                              <b>Conceito:</b> {step.concept}
-                            </div>
-                          )}
-                        </div>
-                        {expandedStep === i ? <ChevronUp size={18} color="#a3a3a3" /> : <ChevronDown size={18} color="#a3a3a3" />}
-                      </button>
-                      {expandedStep === i && (
-                        <div style={{ padding: '0 16px 16px 48px' }}>
-                          <div style={{ marginBottom: 12, padding: 12, background: '#0d1117', borderRadius: 8, border: '1px solid #333' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                              <Lightbulb size={14} color="#fbbf24" />
-                              <b style={{ color: '#fbbf24', fontSize: 13 }}>💡 Explicação simples:</b>
-                            </div>
-                            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#e2e8f0', whiteSpace: 'pre-wrap' }}>
-                              {step.simple_detail || step.detail}
-                            </p>
-                          </div>
-                          
-                          {step.analogy && (
-                            <div style={{ marginBottom: 12, padding: 12, background: '#1a0b2e', borderRadius: 8, border: '1px solid #7c3aed' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                                <Sparkles size={14} color="#a78bfa" />
-                                <b style={{ color: '#c4b5fd', fontSize: 13 }}>🎯 Analogia para entender:</b>
-                              </div>
-                              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#e9d5ff' }}>{step.analogy}</p>
-                            </div>
-                          )}
-
-                          {step.concept && (
-                            <div style={{ marginBottom: 12, padding: 12, background: '#0f172a', borderRadius: 6, border: '1px solid #1e40af' }}>
-                              <BookOpen size={12} color="#60a5fa" style={{ display: 'inline', verticalAlign: 'middle', marginRight: 4 }} />
-                              <span style={{ color: '#60a5fa', fontSize: 12, fontWeight: 600 }}>📖 Conceito importante: </span>
-                              <span style={{ color: '#93c5fd', fontSize: 12 }}>{step.concept}</span>
-                            </div>
-                          )}
-
-                          {step.code_hint && (
-                            <div style={{ marginBottom: 12 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                                <Code2 size={14} color="#34d399" />
-                                <b style={{ color: '#4ade80', fontSize: 13 }}>✅ Como deveria ser (exemplo):</b>
-                              </div>
-                              <pre style={{
-                                background: '#0d1117', color: '#7ee787', padding: 12,
-                                borderRadius: 8, fontSize: 13, overflow: 'auto', margin: 0,
-                                border: '1px solid #30363d', whiteSpace: 'pre-wrap',
-                                lineHeight: 1.6,
-                              }}>{step.code_hint}</pre>
-                            </div>
-                          )}
-
-                          {step.common_mistake && (
-                            <div style={{ padding: 12, background: '#2a0a0a', borderRadius: 8, border: '1px solid #ef4444' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                                <AlertTriangle size={14} color="#ef4444" />
-                                <b style={{ color: '#fca5a5', fontSize: 13 }}>⚠ Erro comum:</b>
-                              </div>
-                              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: '#fecaca' }}>{step.common_mistake}</p>
-                            </div>
-                          )}
-
-                          {step.why_this_works && (
-                            <div style={{ padding: 12, background: '#0a1a0a', borderRadius: 8, border: '1px solid #22c55e' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                                <CheckCircle2 size={14} color="#22c55e" />
-                                <b style={{ color: '#86efac', fontSize: 13 }}>✅ Por que funciona:</b>
-                              </div>
-                              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: '#bbf7d0' }}>{step.why_this_works}</p>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-
-                  {/* Dica final */}
-                  {explanation.suggestion && (
-                    <div style={{
-                      background: '#0a1a0a', borderRadius: 8, padding: 16, marginTop: 16,
-                      borderLeft: '4px solid #22c55e', border: '1px solid #333',
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                        <Lightbulb size={16} color="#22c55e" />
-                        <b style={{ color: '#86efac', fontSize: 14 }}>💡 Dica para não errar de novo:</b>
-                      </div>
-                      <p style={{ margin: 0, fontSize: 14, color: '#bbf7d0', lineHeight: 1.6 }}>{explanation.suggestion}</p>
-                    </div>
-                  )}
-
-                  {/* Código corrigido */}
-                  {explanation.corrected_code && (
-                    <div style={{ marginTop: 16 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                        <Code2 size={16} color="#22c55e" />
-                        <b style={{ color: '#4ade80', fontSize: 14 }}>📝 Código corrigido completo:</b>
-                      </div>
-                      <pre style={{
-                        background: '#0d1117', color: '#7ee787', padding: 16,
-                        borderRadius: 10, fontSize: 13, overflow: 'auto', margin: 0,
-                        border: '1px solid #30363d', whiteSpace: 'pre-wrap',
-                        lineHeight: 1.7,
-                      }}>{explanation.corrected_code}</pre>
-                      <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
-                        <button onClick={() => navigator.clipboard.writeText(explanation.corrected_code)} style={{
-                          padding: '8px 16px', borderRadius: 8, border: 'none', background: '#3b82f6', color: '#fff',
-                          fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
-                        }}>
-                          <Copy size={14} /> Copiar código
-                        </button>
-                        <button onClick={() => { setCode(explanation.corrected_code); saveCode(activeExercise.id || 'custom', language, explanation.corrected_code); toast.success('Código aplicado no editor!'); }} style={{
-                          padding: '8px 16px', borderRadius: 8, border: 'none', background: '#22c55e', color: '#fff',
-                          fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
-                        }}>
-                          <Wand2 size={14} /> Usar no editor
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-                  {explanation.step_by_step?.some(step => step.youtube_search) && (
-                    <div style={{ marginTop: 14 }}>
-                      <div style={{
-                        background: '#111',
-                        borderRadius: 8, padding: '10px 14px', marginBottom: 10,
-                        display: 'flex', alignItems: 'center', gap: 8,
-                        border: '1px solid #333',
-                      }}>
-                        <Youtube size={18} color="#dc2626" />
-                        <b style={{ color: '#fff', fontSize: 14 }}>Videoaulas por Conceito</b>
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {explanation.step_by_step.filter(step => step.youtube_search).map((step, i) => (
-                          <a
-                            key={i}
-                            href={`https://www.youtube.com/results?search_query=${encodeURIComponent(step.youtube_search)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px',
-                              background: '#1a1a1a', borderRadius: 8, textDecoration: 'none',
-                              color: '#fff', border: '1px solid #333',
-                              transition: 'all 0.2s',
-                            }}
-                            onMouseOver={(e) => { e.currentTarget.style.background = '#2a2a2a'; e.currentTarget.style.borderColor = '#dc2626'; }}
-                            onMouseOut={(e) => { e.currentTarget.style.background = '#1a1a1a'; e.currentTarget.style.borderColor = '#333'; }}
-                          >
-                            <div style={{
-                              width: 28, height: 28, borderRadius: '50%',
-                              background: '#dc2626', color: '#fff',
-                              display: 'flex', alignItems: 'center', justifyContent: 'center',
-                              fontSize: 11, fontWeight: 'bold', flexShrink: 0,
-                            }}>{step.step}</div>
-                            <div style={{ flex: 1 }}>
-                              <span style={{ fontSize: 12, fontWeight: 500, color: '#e5e5e5' }}>{step.title}</span>
-                              <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2 }}>{step.youtube_search}</div>
-                            </div>
-                            <Youtube size={14} color="#dc2626" />
-                          </a>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* YouTube Videos Gerais */}
-                  {explanation.youtube_videos?.length > 0 && (
-                    <div style={{ marginTop: 16 }}>
-                      <div style={{
-                        background: '#111',
-                        borderRadius: 8, padding: '10px 14px', marginBottom: 10,
-                        display: 'flex', alignItems: 'center', gap: 8,
-                        border: '1px solid #333',
-                      }}>
-                        <Youtube size={18} color="#dc2626" />
-                        <b style={{ color: '#fff', fontSize: 14 }}>Mais Videoaulas</b>
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {explanation.youtube_videos.map((vid, i) => (
-                          <a
-                            key={i}
-                            href={vid.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px',
-                              background: '#1a1a1a', borderRadius: 8, textDecoration: 'none',
-                              color: '#fff', border: '1px solid #333',
-                              transition: 'all 0.2s',
-                            }}
-                            onMouseOver={(e) => { e.currentTarget.style.background = '#2a2a2a'; e.currentTarget.style.borderColor = '#dc2626'; }}
-                            onMouseOut={(e) => { e.currentTarget.style.background = '#1a1a1a'; e.currentTarget.style.borderColor = '#333'; }}
-                          >
-                            <div style={{
-                              width: 44, height: 44, borderRadius: 6, overflow: 'hidden',
-                              background: '#333', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            }}>
-                              {vid.thumbnail ? (
-                                <img src={vid.thumbnail} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                              ) : (
-                                <Youtube size={20} color="#dc2626" />
-                              )}
-                            </div>
-                            <div style={{ flex: 1 }}>
-                              <span style={{ fontSize: 13, fontWeight: 500, color: '#e5e5e5' }}>{vid.title}</span>
-                            </div>
-                            <ExternalLink size={14} color="#a3a3a3" />
-                          </a>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-            {explanation && !showExplanation && !result.summary?.accepted && (
-              <button
-                onClick={() => setShowExplanation(true)}
-                style={{
-                  marginTop: 12, width: '100%', padding: '12px 16px',
-                  background: '#111',
-                  color: '#f59e0b', border: '1px solid #333', borderRadius: 8, cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                  fontSize: 15, fontWeight: 700,
-                }}
-              >
-                <Lightbulb size={18} />
-                Por que errou? Ver analise passo a passo
-              </button>
-            )}
-          </div>
-        )}
-
-        {result && result.summary && !result.summary.accepted && (
-          <div style={{ marginTop: 14 }}>
-            {(() => {
-              const report = buildErrorReport(activeExercise, result);
-              const successRate = report.successRate;
-              const has90 = successRate >= 90;
-
-              const recordAttempt = () => {
-                const topicKey = exerciseTopic(activeExercise) || 'default';
-                const attemptsStr = localStorage.getItem('judgeAttempts') || '{}';
-                let attempts;
-                try { attempts = JSON.parse(attemptsStr); } catch { attempts = {}; }
-                attempts[topicKey] = attempts[topicKey] || { successes: 0, total: 0 };
-                attempts[topicKey].total += 1;
-                if (result.summary.accepted) attempts[topicKey].successes += 1;
-                else {
-                  const wrongTopics = detectWrongTopics(activeExercise, result);
-                  attempts[topicKey].lastWrongTopics = [...new Set([...(attempts[topicKey].lastWrongTopics || []), ...wrongTopics])];
-                }
-                localStorage.setItem('judgeAttempts', JSON.stringify(attempts));
-              };
-
-              if (!generatedReport) {
-                recordAttempt();
-                setGeneratedReport(report);
-              }
-
-              return (
-                <>
-                  <div style={{
-                    background: '#1a0b2e', borderRadius: 12, padding: 16,
-                    border: '1px solid #f59e0b',
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <AlertTriangle size={18} color="#f59e0b" />
-                      <b style={{ fontSize: 16, color: '#f59e0b' }}>Relatorio de Erros</b>
-                      <span style={{ flex: 1 }} />
-                      <span style={{ fontSize: 12, color: '#fbbf24' }}>
-                        {successRate}% de acerto
-                      </span>
-                    </div>
-
-                    <div style={{ marginBottom: 10 }}>
-                      <b style={{ fontSize: 12, color: '#93c5fd', textTransform: 'uppercase' }}>
-                        Topicos com erro:
-                      </b>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                        {report.wrongTopics.length > 0 ? (
-                          report.wrongTopics.map((t, i) => (
-                            <span key={i} style={{
-                              fontSize: 11, color: '#fca5a5',
-                              background: 'rgba(248,113,113,0.15)',
-                              padding: '2px 8px', borderRadius: 10, border: '1px solid rgba(248,113,113,0.3)',
-                            }}>{t}</span>
-                          ))
-                        ) : (
-                          <span style={{ fontSize: 11, color: '#64748b' }}>Nenhum topico especifico detectado</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={{ marginTop: 10 }}>
-                      <b style={{ fontSize: 12, color: '#93c5fd', textTransform: 'uppercase' }}>
-                        Resumo do que estudar:
-                      </b>
-                      <p style={{
-                        margin: '4px 0 0', fontSize: 12.5, color: '#d4d4d4', lineHeight: 1.6,
-                        whiteSpace: 'pre-wrap',
-                      }}>{report.studySummary}</p>
-                    </div>
-
-                    <div style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <TrendingUp size={14} color={has90 ? '#34d399' : '#f59e0b'} />
-                      <span style={{ fontSize: 12, color: has90 ? '#34d399' : '#f59e0b' }}>
-                        {has90
-                          ? 'Parabens! Voce atingiu 90% de acerto. Pode avancar!'
-                          : `Ainda precisa de 90% de acerto para avancar. Ate agora: ${successRate}%. Faca mais exercicios e revise.`}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    marginTop: 12,
-                    display: 'flex', gap: 8, alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}>
-                    <button
-                      onClick={() => setShowQuestionTab(true)}
-                      style={{
-                        padding: '8px 14px', borderRadius: 8, border: '1px solid #333',
-                        background: '#1a1a1a', color: '#67e8f9', cursor: 'pointer',
-                        fontSize: 12, display: 'flex', alignItems: 'center', gap: 6,
-                      }}
-                    >
-                      <HelpCircle size={13} /> Tire duvidas sobre este erro
-                    </button>
-                    <button
-                      onClick={generateReviewCalendar}
-                      style={{
-                        padding: '8px 14px', borderRadius: 8, border: '1px solid #7c3aed',
-                        background: 'rgba(124,58,237,0.15)', color: '#a78bfa', cursor: 'pointer',
-                        fontSize: 12, display: 'flex', alignItems: 'center', gap: 6,
-                      }}
-                    >
-                      <CalendarIcon size={13} /> Gerar calendario de 6 revisoes
-                    </button>
-                  </div>
-                </>
-              );
-            })()}
-          </div>
+          <JudgeVerdict
+            result={result}
+            onApplyFix={(fixed) => {
+              setCode(fixed);
+              saveCode(activeExercise.id || 'custom', language, fixed);
+              toast.success('Código corrigido aplicado no editor!');
+            }}
+            onAsk={() => setShowQuestionTab(true)}
+            onReview={generateReviewCalendar}
+          />
         )}
 
         {showReviewCalendar && reviewSessions.length > 0 && (
@@ -1610,16 +1045,6 @@ const JudgePanel = () => {
             }}
           />
         )}
-        {showErrorExplanation && (
-          <ErrorExplanation
-            code={code}
-            language={language}
-            problem={problem}
-            result={result}
-            isOpen={showErrorExplanation}
-            onClose={() => setShowErrorExplanation(false)}
-          />
-        )}
         {showCodeExplanation && codeSelection && (
           <CodeExplanation
             code={code}
@@ -1654,7 +1079,7 @@ const JudgePanel = () => {
         <div className="materials-judge-hero-icon"><Code2 size={26} /></div>
         <div className="materials-judge-hero-text">
           <h2>Juiz Online</h2>
-          <p>Resolva problemas de programacao. O juiz analisa seus erros e explica como corrigir com videoaulas.</p>
+          <p>Resolva problemas de programacao. O juiz testa seu código e mostra o que corrigir.</p>
         </div>
         <div className="materials-judge-hero-stats"><Trophy size={14} /><b>{solvedCount}</b>/{problems.length} resolvidos</div>
       </div>
